@@ -1043,6 +1043,7 @@ mtmd_helper_cap mtmd_helper_get_capabilities(const llama_model * model, const mt
     cap.vision = mtmd_support_vision(mctx);
     cap.audio  = mtmd_support_audio(mctx);
     cap.audio_stream = mtmd_support_audio_stream(mctx);
+    cap.audio_chunk  = mtmd_audio_chunk_text(mctx);
     cap.video  = cap.vision && video_builtin_decoder() != nullptr;
     const auto gen_audio_type = mtmd_gen_audio_get_info(mctx).type;
     cap.audio_gen = gen_audio_type != MTMD_GEN_AUDIO_TYPE_NONE;

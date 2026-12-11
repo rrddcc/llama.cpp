@@ -1488,6 +1488,10 @@ struct mtmd_context {
                 {
                     // audio and text share positions, only usable via mtmd_audio_stream
                 } break;
+            case PROJECTOR_TYPE_STREAM_VAD_QWEN35:
+                {
+                    // plain audio embeddings, only usable via mtmd_audio_stream
+                } break;
             case PROJECTOR_TYPE_ULTRAVOX:
             case PROJECTOR_TYPE_GLMA:
             case PROJECTOR_TYPE_MERALION:
@@ -5473,6 +5477,28 @@ struct mtmd_audio_stream_voxtral_rt : mtmd_audio_stream {
     int32_t step(llama_token last_token) override;
 };
 
+// Stream VAD + Qwen3.5: plain audio embeddings, one row per 80 ms. The server samples text
+// once audio_chunk_size rows are ready. Rows are not mixed with text-token embeddings.
+struct mtmd_audio_stream_stream_vad_qwen35 : mtmd_audio_stream {
+    mtmd_subctx_enc_state * enc_state = nullptr;
+
+    int n_fft = 0;
+    int n_frames_max = 0;
+    int chunk_rows = 0;
+    float log_mel_max = 1.5f;
+
+    mtmd_audio_cache cache;
+    std::vector<float> mel_ctx; // last mel frame, left context of conv1
+
+    ~mtmd_audio_stream_stream_vad_qwen35() override {
+        delete enc_state;
+    }
+
+    bool    init(const mtmd_audio_stream_params & params) override;
+    int32_t flush(bool end) override;
+    int32_t step(llama_token last_token) override;
+};
+
 // LFM3-Audio: the rows are plain audio embeddings of a chat turn, the model answers after the audio
 // live ASR (with a prompt), trained layout: <prompt> [A x 12] text<|text_end|> ... [A x r] <|mixed_end|> text<|text_end|>
 // training samples are max 30 s: restart the sequence at a silent chunk after 15 s, always after 30 s; the encoder keeps its state
@@ -5628,7 +5654,12 @@ bool mtmd_support_audio_stream(const mtmd_context * ctx) {
     }
     const projector_type proj = ctx->ctx_a->model.proj_type;
     return proj == PROJECTOR_TYPE_VOXTRAL_RT || proj == PROJECTOR_TYPE_LFM3A || proj == PROJECTOR_TYPE_GEMMA4A ||
-           proj == PROJECTOR_TYPE_HIGGS_AUDIO || proj == PROJECTOR_TYPE_VIBEVOICE_ASR || proj == PROJECTOR_TYPE_MOSHI;
+           proj == PROJECTOR_TYPE_HIGGS_AUDIO || proj == PROJECTOR_TYPE_VIBEVOICE_ASR || proj == PROJECTOR_TYPE_MOSHI ||
+           proj == PROJECTOR_TYPE_STREAM_VAD_QWEN35;
+}
+
+bool mtmd_audio_chunk_text(const mtmd_context * ctx) {
+    return ctx && ctx->ctx_a && ctx->ctx_a->model.proj_type == PROJECTOR_TYPE_STREAM_VAD_QWEN35;
 }
 
 mtmd_audio_stream_params mtmd_audio_stream_params_default(void) {
@@ -5649,6 +5680,7 @@ mtmd_audio_stream * mtmd_audio_stream_init(mtmd_context * ctx, mtmd_audio_stream
     std::unique_ptr<mtmd_audio_stream> s;
     switch (ctx->ctx_a->model.proj_type) {
         case PROJECTOR_TYPE_VOXTRAL_RT: s = std::make_unique<mtmd_audio_stream_voxtral_rt>(); break;
+        case PROJECTOR_TYPE_STREAM_VAD_QWEN35: s = std::make_unique<mtmd_audio_stream_stream_vad_qwen35>(); break;
         case PROJECTOR_TYPE_LFM3A:      s = std::make_unique<mtmd_audio_stream_lfm3a>();      break;
         case PROJECTOR_TYPE_GEMMA4A:    s = std::make_unique<mtmd_audio_stream_gemma4a>();    break;
         case PROJECTOR_TYPE_HIGGS_AUDIO:   s = std::make_unique<mtmd_audio_stream_higgs_audio>();   break;
@@ -5940,6 +5972,155 @@ int32_t mtmd_audio_stream_voxtral_rt::step(llama_token last_token) {
         return -2;
     }
     return 1;
+}
+
+//
+// Stream VAD + Qwen3.5
+//
+
+bool mtmd_audio_stream_stream_vad_qwen35::init(const mtmd_audio_stream_params & params) {
+    const mtmd_hparams * hparams = &sctx->model.hparams;
+
+    n_fft        = hparams->audio_n_fft;
+    chunk_rows   = hparams->audio_chunk_size;
+    // two stride-2 convs, then proj_stack_factor frames per Qwen token
+    frames_per_tok  = 4 * hparams->proj_stack_factor;
+    samples_per_tok = frames_per_tok * hop;
+    n_frames_max    = (hparams->warmup_audio_size - 1) / 4;
+    if (hparams->proj_stack_factor != 2 || chunk_rows <= 0 || frames_per_tok <= 0 || n_frames_max <= 0) {
+        LOG_ERR("%s: invalid stream VAD audio hparams\n", __func__);
+        return false;
+    }
+
+    int n_step = (int) ((int64_t) params.step_ms * hparams->audio_sample_rate / 1000 / hop);
+    n_step = std::max(n_step, frames_per_tok);
+    n_step = MTMD_ALIGN(n_step, frames_per_tok);
+    // encoder frames per call have to fit the KV ring built at warmup
+    n_step_mel = std::min(n_step, 4 * n_frames_max);
+
+    cache.fill_sin_cos_table(n_fft);
+    cache.fill_hann_window(hparams->audio_window_len, true);
+    cache.fill_mel_filterbank_matrix(n_mel, n_fft, hparams->audio_sample_rate);
+
+    enc_state = sctx->enc_state_init(n_frames_max);
+    if (!enc_state) {
+        return false;
+    }
+
+    // the first mel frame is centered on the first sample
+    buf.assign(n_fft / 2, 0.0f);
+    buf_pos = -n_fft / 2;
+    mel_ctx.assign(n_mel, 0.0f);
+    return true;
+}
+
+int32_t mtmd_audio_stream_stream_vad_qwen35::flush(bool end) {
+    // a partial chunk is not sampled; the live server only commits full chunks
+    ended = end;
+    return 0;
+}
+
+static void mtmd_audio_stream_vad_compute_mel(mtmd_audio_stream_stream_vad_qwen35 * s, bool force) {
+    const int half = s->n_fft / 2;
+    std::vector<float> window(s->n_fft);
+    std::vector<float> frame(s->n_mel);
+
+    while (true) {
+        const int64_t start = s->n_frames * s->hop - half;
+        if (start + s->n_fft > s->n_samples && !(force && start + half < s->n_samples)) {
+            break;
+        }
+        for (int j = 0; j < s->n_fft; j++) {
+            const int64_t idx = start + j - s->buf_pos;
+            window[j] = idx < (int64_t) s->buf.size() ? s->buf[idx] : 0.0f;
+        }
+        mtmd_audio_log_mel_frame(s->cache, window.data(), s->n_fft, s->n_mel, frame.data());
+        for (int m = 0; m < s->n_mel; m++) {
+            const float v = std::max(frame[m], s->log_mel_max - 8.0f);
+            s->mel.push_back((v + 4.0f) / 4.0f);
+        }
+        s->n_frames++;
+    }
+
+    const int64_t keep_from = s->n_frames * s->hop - half;
+    if (keep_from > s->buf_pos) {
+        s->buf.erase(s->buf.begin(), s->buf.begin() + (keep_from - s->buf_pos));
+        s->buf_pos = keep_from;
+    }
+}
+
+static bool mtmd_audio_stream_vad_encode(mtmd_audio_stream_stream_vad_qwen35 * s, bool force) {
+    while (true) {
+        const int n_avail = (int) (s->mel.size() / s->n_mel);
+        int n = n_avail - n_avail % s->frames_per_tok;
+        if (!force) {
+            if (n_avail < s->n_step_mel) {
+                break;
+            }
+            n = std::min(n, s->n_step_mel);
+        }
+        n = std::min(n, 4 * s->n_frames_max);
+        n -= n % s->frames_per_tok;
+        if (n <= 0) {
+            break;
+        }
+
+        const int n_in = 1 + n;
+        std::vector<float> data((size_t) s->n_mel * n_in);
+        for (int m = 0; m < s->n_mel; m++) {
+            data[(size_t) m * n_in] = s->mel_ctx[m];
+            for (int t = 0; t < n; t++) {
+                data[(size_t) m * n_in + 1 + t] = s->mel[(size_t) t * s->n_mel + m];
+            }
+        }
+
+        mtmd_image_f32 img;
+        img.set_size({n_in, s->n_mel}, false, /* is_audio */ true);
+        img.cpy_buf(data);
+        mtmd_image_f32_batch batch;
+        batch.is_audio = true;
+        batch.entries.push_back(std::move(img));
+
+        std::vector<float> res((size_t) s->n_embd * (n / s->frames_per_tok));
+        mtmd_subctx_encode_params params;
+        params.n_threads = s->ctx->n_threads;
+        params.imgs      = &batch;
+        params.out_embd  = &res;
+        params.enc_state = s->enc_state;
+        if (!s->sctx->encode(&params)) {
+            LOG_ERR("%s: failed to encode audio\n", __func__);
+            return false;
+        }
+        s->embd.insert(s->embd.end(), res.begin(), res.end());
+
+        s->mel_ctx.assign(s->mel.begin() + (size_t) (n - 1) * s->n_mel, s->mel.begin() + (size_t) n * s->n_mel);
+        s->mel.erase(s->mel.begin(), s->mel.begin() + (size_t) n * s->n_mel);
+    }
+    return true;
+}
+
+int32_t mtmd_audio_stream_stream_vad_qwen35::step(llama_token last_token) {
+    GGML_UNUSED(last_token);
+    mtmd_audio_stream_vad_compute_mel(this, false);
+    if (!mtmd_audio_stream_vad_encode(this, false)) {
+        return -2;
+    }
+    if (embd_off >= 1024) {
+        embd.erase(embd.begin(), embd.begin() + embd_off * n_embd);
+        embd_off = 0;
+    }
+
+    const int64_t n_avail = (int64_t) (embd.size() / n_embd) - embd_off;
+    out.clear();
+    if (n_avail < chunk_rows) {
+        return ended ? -1 : 0;
+    }
+    const float * src = embd.data() + embd_off * n_embd;
+    out.assign(src, src + (size_t) chunk_rows * n_embd);
+    embd_off += chunk_rows;
+    n_rows   += chunk_rows;
+    n_rows_done = n_rows;
+    return chunk_rows;
 }
 
 //

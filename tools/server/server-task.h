@@ -63,6 +63,7 @@ enum server_control_action {
     SERVER_CONTROL_ACTION_RESPONSE_CREATE, // generate after control_text, see control_response
     SERVER_CONTROL_ACTION_RESPONSE_CANCEL, // stop the response being generated
     SERVER_CONTROL_ACTION_CLEAR,           // drop the conversation
+    SERVER_CONTROL_ACTION_CHUNK_CONFIG,    // stream VAD: system prompt and max text tokens per audio chunk
 };
 
 // a response of a realtime conversation

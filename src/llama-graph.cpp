@@ -197,9 +197,14 @@ static int64_t llm_graph_n_tok_rows(const llama_ubatch & ubatch) {
     return n;
 }
 
+static int llm_graph_embd_select_idx(const llama_ubatch & ubatch) {
+    return ubatch.is_mixed() ? 2 : ubatch.token ? 0 : 1;
+}
+
 bool llm_graph_input_embd::can_reuse(const llm_graph_params & params) {
     bool res = true;
 
+    res &= select_idx == llm_graph_embd_select_idx(params.ubatch);
     res &= (!params.ubatch.token) || (tokens && tokens->ne[0] == params.ubatch.n_tokens);
     res &= (!params.ubatch.embd)  || (embd   &&   embd->ne[1] == params.ubatch.n_tokens);
     res &= (!mixed_tokens) || mixed_tokens->ne[0] == llm_graph_n_tok_rows(params.ubatch);
@@ -2950,7 +2955,8 @@ ggml_tensor * llm_graph_context::build_inp_embd(ggml_tensor * tok_embd, float to
         assert(ggml_are_same_stride(inps[0], inps[2]));
     }
 
-    const int idx = ubatch.is_mixed() ? 2 : ubatch.token ? 0 : 1;
+    const int idx = llm_graph_embd_select_idx(ubatch);
+    inp->select_idx = idx;
 
     ggml_tensor * cur = ggml_build_forward_select(gf, inps.data(), has_mixed ? 3 : 2, idx);
 

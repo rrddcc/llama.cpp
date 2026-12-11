@@ -184,12 +184,13 @@ struct realtime_conversation {
 
     // full duplex: no turns, the first audio opens a response that runs until response.cancel
     const bool              duplex;
+    const bool              chunk;
     bool                    duplex_open = false; // guarded by mutex
     std::condition_variable duplex_done;         // the cancelled response is done
 
     realtime_conversation(const server_realtime_deps & deps, server_http_context::ws_conn & conn)
         : deps(deps), conn(conn), out_language(deps.params.tts_lang), out_voice(deps.params.tts_voice),
-          duplex(deps.cap.audio_duplex) {}
+          duplex(deps.cap.audio_duplex), chunk(deps.cap.audio_chunk) {}
 
     //
     // events
@@ -403,6 +404,14 @@ struct realtime_conversation {
         if (samples.empty()) {
             return;
         }
+        if (chunk) {
+            if (!resample(samples) || samples.empty()) {
+                return;
+            }
+            started = true;
+            control(SERVER_CONTROL_ACTION_AUDIO_APPEND, {}, std::move(samples));
+            return;
+        }
         if (duplex) {
             if (!resample(samples) || samples.empty()) {
                 return;
@@ -474,6 +483,10 @@ struct realtime_conversation {
     }
 
     void on_commit() {
+        if (chunk) {
+            send_error("input_audio_buffer.commit: the model samples each audio chunk on its own");
+            return;
+        }
         if (duplex) {
             send_error("input_audio_buffer.commit: the model answers while it listens, there is no turn to commit");
             return;
@@ -509,6 +522,10 @@ struct realtime_conversation {
     }
 
     void on_item_create(const json & ev) {
+        if (chunk) {
+            send_error("conversation.item.create: the model only takes streamed audio");
+            return;
+        }
         if (duplex) {
             send_error("conversation.item.create: the model only takes audio");
             return;
@@ -570,6 +587,10 @@ struct realtime_conversation {
     }
 
     void on_response_create(const json & ev) {
+        if (chunk) {
+            send_error("response.create: the model samples each audio chunk on its own");
+            return;
+        }
         if (duplex) {
             send_error("response.create: the model answers while it listens, its response opens with the first audio");
             return;
@@ -686,6 +707,10 @@ struct realtime_conversation {
                 send_error("session.update: unknown session type " + t);
                 return;
             }
+            if (chunk) {
+                send_error("session.update: the model only holds \"realtime\" sessions");
+                return;
+            }
             if (duplex) {
                 send_error("session.update: the model only holds \"realtime\" sessions");
                 return;
@@ -770,7 +795,13 @@ struct realtime_conversation {
             out_voice    = voice;
             out_language = lang;
         }
-        if (!duplex && !started && !configure()) {
+        if (chunk) {
+            server_control_response response;
+            response.n_predict = max_output_tokens > 0 ? max_output_tokens : 10;
+            if (!control(SERVER_CONTROL_ACTION_CHUNK_CONFIG, instructions, {}, response)) {
+                return;
+            }
+        } else if (!duplex && !started && !configure()) {
             send_error("the chat template does not fit the realtime turn format", "server_error");
             return;
         }
@@ -888,8 +919,25 @@ struct realtime_conversation {
                     {"output_index", it->second}, {"call_id", item["call_id"]}, {"delta", diff.tool_call_delta.arguments}});
     }
 
+    void begin_chunk_response() {
+        response_id      = "resp_" + random_string();
+        response_item_id = "item_" + random_string();
+        response_text.clear();
+        parts       = json::array();
+        idx_text    = -1;
+        idx_audio   = -1;
+        output      = json::array();
+        idx_message = -1;
+        call_items.clear();
+        send_event({{"type", "response.created"}, {"response", {{"id", response_id}, {"object", "realtime.response"},
+                    {"status", "in_progress"}, {"output_modalities", json::array({"text"})}, {"output", json::array()}}}});
+    }
+
     void on_result(const server_task_result_realtime & res) {
         std::lock_guard<std::mutex> lock(mutex);
+        if (chunk && response_id.empty() && (!res.content.empty() || res.response_done)) {
+            begin_chunk_response();
+        }
         if (!transcribe_item_id.empty()) {
             if (!res.content.empty()) {
                 transcript += res.content.text;
@@ -964,11 +1012,25 @@ struct realtime_conversation {
             send_event({{"type", "response.output_item.done"}, {"response_id", response_id}, {"output_index", i}, {"item", output[i]}});
             last_item_id = output[i]["id"];
         }
+        if (chunk && idx_text < 0) {
+            send_event({{"type", "response.output_text.done"}, {"response_id", response_id}, {"item_id", response_item_id},
+                        {"text", ""}});
+        }
         send_event({{"type", "response.done"}, {"response", {{"id", response_id}, {"object", "realtime.response"}, {"status", status},
                     {"output", output}, {"usage", {{"output_tokens", res.n_decoded}}}}}});
         parse.reset();
         duplex_open = false;
         duplex_done.notify_all();
+        if (chunk) {
+            response_id.clear();
+            response_item_id.clear();
+            response_text.clear();
+            parts = json::array();
+            output = json::array();
+            idx_text = -1;
+            idx_audio = -1;
+            idx_message = -1;
+        }
     }
 
     //
@@ -980,7 +1042,7 @@ struct realtime_conversation {
         if (deps.cap.audio_gen) {
             output_rate = mtmd_gen_audio_get_info(deps.mctx).sample_rate;
         }
-        if (!duplex && !configure()) {
+        if (!chunk && !duplex && !configure()) {
             send_error("the chat template does not fit the realtime turn format", "server_error");
             conn.close();
             return;
@@ -1066,7 +1128,9 @@ server_realtime_slot::server_realtime_slot(llama_context * ctx, mtmd_context * m
     if (mtmd_gen_audio_get_info(mctx).type != MTMD_GEN_AUDIO_TYPE_NONE) {
         gen.init(ctx, mctx);
     }
-    duplex = mtmd_helper_get_capabilities(model, mctx).audio_duplex;
+    const mtmd_helper_cap cap = mtmd_helper_get_capabilities(model, mctx);
+    duplex = cap.audio_duplex;
+    chunk  = cap.audio_chunk;
 }
 
 void server_realtime_slot::push(server_realtime_op && op) {
@@ -1074,6 +1138,10 @@ void server_realtime_slot::push(server_realtime_op && op) {
 }
 
 void server_realtime_slot::cancel() {
+    if (chunk) {
+        ops.push_back({SERVER_CONTROL_ACTION_RESPONSE_CANCEL, {}, {}, {}});
+        return;
+    }
     if (duplex) {
         // in order with the audio: the response of a full duplex model may still be opening
         ops.push_back({SERVER_CONTROL_ACTION_RESPONSE_CANCEL, {}, {}, {}});
@@ -1086,6 +1154,9 @@ bool server_realtime_slot::is_idle() const {
     if (duplex) {
         // a full duplex response waits for the next audio
         return ops.empty() && !(responding && duplex_pending);
+    }
+    if (chunk) {
+        return ops.empty() && !chunk_pending;
     }
     return ops.empty() && !responding;
 }
@@ -1121,8 +1192,12 @@ bool server_realtime_slot::decode(const llama_token * tokens, const float * rows
         const llama_pos pos    = n_past + i;
         const bool      output = logits_last && i == n - 1;
         if (rows) {
+            // Qwen3.5 is IMRoPE. Text rows are expanded to [p, p, p, 0]; an
+            // embedding row is stored as given, so a single p leaves y/x/z
+            // uninitialized and the audio positions no longer match training.
             const llama_embd e = { rows + (size_t) i * n_embd, 1, (size_t) n_embd };
-            batch.add_embd(e, &pos, seq_id, output);
+            const llama_pos mpos[4] = { pos, pos, pos, 0 };
+            batch.add_embd(e, mpos, seq_id, output);
         } else {
             batch.add(tokens[i], pos, seq_id, output);
         }
@@ -1421,6 +1496,10 @@ bool server_realtime_slot::duplex_update() {
 bool server_realtime_slot::update() {
     llama_set_embeddings(ctx, gen.valid());
 
+    if (chunk) {
+        return chunk_update();
+    }
+
     if (duplex) {
         return duplex_update();
     }
@@ -1482,4 +1561,208 @@ bool server_realtime_slot::update() {
         }
     }
     return true;
+}
+
+bool server_realtime_slot::chunk_start() {
+    stream.reset(mtmd_audio_stream_init(mctx, mtmd_audio_stream_params_default()));
+    if (!stream) {
+        return fail("failed to initialize the audio stream");
+    }
+    chunk_tmpls = common_chat_templates_init(model, "");
+    if (!chunk_tmpls) {
+        return fail("the model has no chat template");
+    }
+    const int n = llama_tokenize(vocab, "<|AUDIO|>", 9, &chunk_audio_id, 1, false, true);
+    chunk_eos_id = llama_vocab_eos(vocab);
+    if (n != 1 || chunk_audio_id == LLAMA_TOKEN_NULL || chunk_eos_id == LLAMA_TOKEN_NULL) {
+        return fail("the vocab is missing <|AUDIO|> or eos");
+    }
+    auto sparams = sampling;
+    sparams.temp = 0.0f;
+    sparams.top_k = 1;
+    sparams.top_p = 1.0f;
+    sparams.min_p = 0.0f;
+    sparams.penalty_repeat = 1.0f;
+    sparams.penalty_freq = 0.0f;
+    sparams.penalty_present = 0.0f;
+    sparams.dry_multiplier = 0.0f;
+    sparams.mirostat = 0;
+    smpl.reset(common_sampler_init(model, sparams));
+    chunk_first = true;
+    chunk_pending_ids.clear();
+    n_past = 0;
+    return true;
+}
+
+bool server_realtime_slot::chunk_sample(const float * rows, int32_t n_rows) {
+    std::string prompt;
+    if (chunk_first) {
+        std::vector<common_chat_msg> messages;
+        if (!chunk_instructions.empty()) {
+            common_chat_msg system;
+            system.role = "system";
+            system.content = chunk_instructions;
+            messages.push_back(std::move(system));
+        }
+        common_chat_msg user;
+        user.role = "user";
+        user.content = "<audio>";
+        messages.push_back(std::move(user));
+
+        common_chat_templates_inputs inputs;
+        inputs.messages = std::move(messages);
+        inputs.add_generation_prompt = true;
+        inputs.use_jinja = true;
+        inputs.enable_thinking = false;
+        try {
+            prompt = common_chat_templates_apply(chunk_tmpls.get(), inputs).prompt.str();
+        } catch (const std::exception & err) {
+            return fail(std::string("failed to render the audio prompt: ") + err.what());
+        }
+        const std::string think = "<think>\n\n</think>\n\n";
+        if (prompt.size() >= think.size() && prompt.compare(prompt.size() - think.size(), think.size(), think) == 0) {
+            prompt.erase(prompt.size() - think.size());
+        }
+        const std::string marker = "<audio>";
+        const size_t at = prompt.find(marker);
+        if (at == std::string::npos || prompt.find(marker, at + marker.size()) != std::string::npos) {
+            return fail("the chat template did not keep a single <audio> placeholder");
+        }
+        std::string audio = "<|audio_bos|>";
+        for (int32_t i = 0; i < n_rows; i++) {
+            audio += "<|AUDIO|>";
+        }
+        audio += "<|audio_eos|>";
+        prompt.replace(at, marker.size(), audio);
+    } else {
+        prompt = "\n<|im_start|>user\n<|audio_bos|>";
+        for (int32_t i = 0; i < n_rows; i++) {
+            prompt += "<|AUDIO|>";
+        }
+        prompt += "<|audio_eos|><|im_end|>\n<|im_start|>assistant\n";
+    }
+
+    const llama_tokens body = common_tokenize(vocab, prompt, false, true);
+    int begin = -1;
+    int run = 0;
+    for (int i = 0; i < (int) body.size(); i++) {
+        if (body[i] == chunk_audio_id) {
+            if (begin < 0) {
+                begin = i;
+            }
+            run++;
+        } else if (begin >= 0) {
+            break;
+        }
+    }
+    if (begin < 0 || run != n_rows) {
+        return fail("the audio prompt does not contain one token per audio row");
+    }
+
+    llama_tokens ids;
+    ids.insert(ids.end(), chunk_pending_ids.begin(), chunk_pending_ids.end());
+    ids.insert(ids.end(), body.begin(), body.end());
+    const int audio_at = (int) chunk_pending_ids.size() + begin;
+    const int suffix = (int) ids.size() - (audio_at + run);
+    if (audio_at < 0 || suffix <= 0) {
+        return fail("the audio prompt has no assistant header");
+    }
+    if (audio_at > 0 && !decode(ids.data(), nullptr, audio_at, false)) {
+        return false;
+    }
+    if (!decode(nullptr, rows, run, false)) {
+        return false;
+    }
+    if (!decode(ids.data() + audio_at + run, nullptr, suffix, true)) {
+        return false;
+    }
+
+    std::string text;
+    std::vector<llama_token> generated;
+    generated.reserve((size_t) chunk_n_predict);
+    while ((int) generated.size() < chunk_n_predict) {
+        const llama_token tok = common_sampler_sample(smpl.get(), ctx, -1);
+        common_sampler_accept(smpl.get(), tok, true);
+        generated.push_back(tok);
+        const bool stop = tok == chunk_eos_id || llama_vocab_is_eog(vocab, tok);
+        if (!stop) {
+            text += common_token_to_piece(vocab, tok, true);
+        }
+        const bool need_logits = !stop && (int) generated.size() < chunk_n_predict;
+        if (!decode(&tok, nullptr, 1, need_logits)) {
+            return false;
+        }
+        if (stop) {
+            break;
+        }
+    }
+
+    chunk_pending_ids.clear();
+    if (!generated.empty()) {
+        chunk_pending_ids.push_back(generated.back());
+        if (generated.back() != chunk_eos_id) {
+            chunk_pending_ids.push_back(chunk_eos_id);
+        }
+    }
+    chunk_first = false;
+    n_decoded = (int32_t) generated.size();
+
+    common_chat_input content;
+    if (!text.empty()) {
+        content.append(text, generated.front());
+    }
+    send_result(std::move(content), {}, true);
+    chunk_pending = true;
+    return true;
+}
+
+bool server_realtime_slot::chunk_update() {
+    while (!ops.empty()) {
+        server_realtime_op op = std::move(ops.front());
+        ops.pop_front();
+        switch (op.action) {
+            case SERVER_CONTROL_ACTION_CHUNK_CONFIG:
+                chunk_instructions = std::move(op.text);
+                if (op.response.n_predict > 0) {
+                    chunk_n_predict = op.response.n_predict;
+                }
+                break;
+            case SERVER_CONTROL_ACTION_AUDIO_APPEND:
+                if (!stream && !chunk_start()) {
+                    return false;
+                }
+                mtmd_audio_stream_push(stream.get(), op.audio.data(), op.audio.size());
+                chunk_pending = true;
+                break;
+            case SERVER_CONTROL_ACTION_RESPONSE_CANCEL:
+                stream.reset();
+                chunk_pending = false;
+                chunk_first = true;
+                chunk_pending_ids.clear();
+                llama_memory_seq_rm(llama_get_memory(ctx), seq_id, -1, -1);
+                n_past = 0;
+                if (responding) {
+                    cancelled = true;
+                    response_end();
+                }
+                break;
+            default:
+                break;
+        }
+    }
+    if (!chunk_pending || !stream) {
+        return true;
+    }
+    const int32_t n = mtmd_audio_stream_step(stream.get(), LLAMA_TOKEN_NULL);
+    if (n == -2) {
+        return fail("audio stream error");
+    }
+    if (n <= 0) {
+        chunk_pending = false;
+        return true;
+    }
+    const int32_t n_embd = llama_model_n_embd_inp(model);
+    std::vector<float> rows(mtmd_audio_stream_get_output_embd(stream.get()),
+                            mtmd_audio_stream_get_output_embd(stream.get()) + (size_t) n * n_embd);
+    return chunk_sample(rows.data(), n);
 }

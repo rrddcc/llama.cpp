@@ -7766,6 +7766,7 @@ class VisionProjectorType:
     QWEN25O = "qwen2.5o" # omni
     VOXTRAL = "voxtral"
     VOXTRAL_RT = "voxtral_rt"
+    STREAM_VAD_QWEN35 = "stream_vad_qwen35"
     MERALION = "meralion"  # audio: Whisper + gated MLP adaptor
     LFM2 = "lfm2"
     LFM3VL = "lfm3vl"
