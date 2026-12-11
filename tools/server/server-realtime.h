@@ -8,6 +8,7 @@
 #include "mtmd.h"
 #include "mtmd-helper.h"
 #include "sampling.h"
+#include "chat.h"
 
 #include <deque>
 #include <set>
@@ -33,6 +34,7 @@ struct server_realtime_deps {
 // a realtime conversation over websocket, for models that answer after the audio (e.g. LFM3-Audio):
 // the audio is prefilled as it arrives, responses follow output_modalities or the model's own switching
 // full duplex models (e.g. Hibiki) answer while they listen: the first audio opens a response that runs until it is cancelled
+// stream VAD models sample a text chunk every N plain audio embeddings and emit output_text.done per chunk
 void server_realtime_conversation(const server_realtime_deps & deps, server_http_context::ws_conn & conn);
 
 // one control of a realtime conversation
@@ -90,6 +92,17 @@ private:
     // full duplex: one frame per update(), h_state holds the embedding of the generated audio for the next row
     bool duplex         = false;
     bool duplex_pending = false; // the stream may have a row ready
+
+    // stream VAD: plain audio embeddings, one text sample every chunk
+    bool chunk = false;
+    bool chunk_pending = false;
+    bool chunk_first = true;
+    int32_t chunk_n_predict = 10;
+    std::string chunk_instructions;
+    std::vector<llama_token> chunk_pending_ids;
+    llama_token chunk_audio_id = LLAMA_TOKEN_NULL;
+    llama_token chunk_eos_id = LLAMA_TOKEN_NULL;
+    common_chat_templates_ptr chunk_tmpls;
     // past the attention window: the first rows of the stream stay, 1/duplex_discard_div of the window goes at once
     static constexpr int32_t duplex_n_keep      = 3;
     static constexpr int32_t duplex_discard_div = 6;
@@ -107,4 +120,8 @@ private:
     bool duplex_update();
     bool duplex_start();
     bool duplex_frame();
+
+    bool chunk_update();
+    bool chunk_start();
+    bool chunk_sample(const float * rows, int32_t n_rows);
 };

@@ -105,6 +105,7 @@ add_library(mtmd
             models/siglip.cpp
             models/whisper-enc.cpp
             models/voxtral-rt.cpp
+            models/stream-vad-qwen35.cpp
             models/deepseekocr.cpp
             models/deepseekocr2.cpp
             models/mobilenetv5.cpp

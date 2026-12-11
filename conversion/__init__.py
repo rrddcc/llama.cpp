@@ -237,6 +237,8 @@ TEXT_MODEL_MAP: dict[str, str] = {
     "Mistral3Model": "mistral3",
     "MistralLarge4ForConditionalGeneration": "mistral4",
     "VoxtralRealtimeForConditionalGeneration": "mistral3",
+    "StreamVADMistralQwen35ForConditionalGeneration": "stream_vad_qwen35",
+    "stream_vad_25hz_mistral_125hz_qwen35": "stream_vad_qwen35",
     "MistralForCausalLM": "llama",
     "MixtralForCausalLM": "llama",
     "ModernBertDecisionModel": "bert",
@@ -471,6 +473,8 @@ MMPROJ_MODEL_MAP: dict[str, str] = {
     "VibeVoiceAsrForConditionalGeneration": "vibevoice_asr",
     "VoxtralForConditionalGeneration": "ultravox",
     "VoxtralRealtimeForConditionalGeneration": "ultravox",
+    "StreamVADMistralQwen35ForConditionalGeneration": "stream_vad_qwen35",
+    "stream_vad_25hz_mistral_125hz_qwen35": "stream_vad_qwen35",
     "YoutuVLForConditionalGeneration": "youtuvl",
     "fish_qwen3_omni": "fish_s2",
 }

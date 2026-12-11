@@ -150,6 +150,11 @@ public:
 
     float scale_tok = 1.0f;
 
+    // branch chosen by ggml_build_forward_select() when this graph was built:
+    // 0 token ids, 1 raw embeddings, 2 mixed. A later ubatch of another kind
+    // must not reuse the graph, because the select index is fixed at build time.
+    int select_idx = 0;
+
     const int64_t n_embd = 0;
 };
 

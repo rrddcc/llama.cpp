@@ -266,6 +266,9 @@ struct mtmd_helper_cap {
     bool text_gen; // false for an audio-only model (tts-only, no chat template)
     bool audio_gen;
     bool audio_gen_spk_ref; // accepts a speaker reference audio for voice cloning
+
+    // appended so the fields above keep their offsets
+    bool audio_chunk; // stream VAD: plain audio rows, the server samples text every chunk
 };
 typedef struct mtmd_helper_cap mtmd_helper_cap;
 

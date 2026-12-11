@@ -411,6 +411,9 @@ MTMD_API struct mtmd_caps mtmd_get_cap_from_file(const char * mmproj_fname);
 // whether the current model supports mtmd_audio_stream
 MTMD_API bool mtmd_support_audio_stream(const mtmd_context * ctx);
 
+// stream VAD: the stream emits plain audio embeddings, and the server samples text once a chunk is full
+MTMD_API bool mtmd_audio_chunk_text(const mtmd_context * ctx);
+
 struct mtmd_audio_stream;
 typedef struct mtmd_audio_stream mtmd_audio_stream;
 

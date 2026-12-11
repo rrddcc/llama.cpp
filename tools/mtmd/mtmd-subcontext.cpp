@@ -481,6 +481,39 @@ mtmd_subctx_enc_state * mtmd_subcontext::enc_state_init(int32_t n_frames_max) {
         ggml_backend_buffer_clear(st->buf.get(), 0);
         return st.release();
     }
+    if (model.proj_type == PROJECTOR_TYPE_STREAM_VAD_QWEN35) {
+        if (hparams.attn_window_size <= 0 || n_frames_max <= 0) {
+            LOG_ERR("%s: the encoder does not support streaming input\n", __func__);
+            return nullptr;
+        }
+        const int n_layer   = hparams.n_layer;
+        const int d_head    = hparams.n_embd_head > 0 ? hparams.n_embd_head : hparams.n_embd / hparams.n_head;
+        const int n_embd_kv = hparams.n_head_kv * d_head;
+        auto st = std::make_unique<mtmd_subctx_enc_state>();
+        st->n_ctx = hparams.attn_window_size + n_frames_max;
+        st->slot_pos.assign(st->n_ctx, -1);
+        ggml_init_params params = {
+            /*.mem_size   =*/ ggml_tensor_overhead() * 2 * n_layer,
+            /*.mem_buffer =*/ nullptr,
+            /*.no_alloc   =*/ true,
+        };
+        st->ctx_data.reset(ggml_init(params));
+        for (int il = 0; il < n_layer; il++) {
+            ggml_tensor * k = ggml_new_tensor_2d(st->ctx_data.get(), GGML_TYPE_F16, n_embd_kv, st->n_ctx);
+            ggml_tensor * v = ggml_new_tensor_2d(st->ctx_data.get(), GGML_TYPE_F16, n_embd_kv, st->n_ctx);
+            ggml_format_name(k, "enc_state_k_%d", il);
+            ggml_format_name(v, "enc_state_v_%d", il);
+            st->k.push_back(k);
+            st->v.push_back(v);
+        }
+        st->buf.reset(ggml_backend_alloc_ctx_tensors(st->ctx_data.get(), backends.backend));
+        if (!st->buf) {
+            LOG_ERR("%s: failed to allocate the encoder state\n", __func__);
+            return nullptr;
+        }
+        ggml_backend_buffer_clear(st->buf.get(), 0);
+        return st.release();
+    }
     if (model.proj_type != PROJECTOR_TYPE_VOXTRAL_RT || hparams.attn_window_size <= 0) {
         LOG_ERR("%s: the encoder does not support streaming input\n", __func__);
         return nullptr;
@@ -881,6 +914,44 @@ bool mtmd_subcontext::encode(mtmd_subctx_encode_params * params) {
                 ggml_backend_tensor_set(get_inp_tensor("inp_kv_idx"), idx.data(), 0, idx.size() * sizeof(int64_t));
 
                 // each frame sees itself and the n_window - 1 frames before it
+                std::vector<float> mask((size_t) st->n_ctx * n_new, -INFINITY);
+                for (int i = 0; i < n_new; i++) {
+                    for (int s = 0; s < st->n_ctx; s++) {
+                        const int32_t p = slot_pos[s];
+                        if (p >= 0 && p <= pos[i] && p > pos[i] - n_window) {
+                            mask[(size_t) i * st->n_ctx + s] = 0.0f;
+                        }
+                    }
+                }
+                set_input_attn_mask(mask);
+
+                std::vector<float> tail = st->stem_tail;
+                tail.resize(hparams.n_embd, 0.0f);
+                set_input_f32("inp_stem_tail", tail);
+            } break;
+        case PROJECTOR_TYPE_STREAM_VAD_QWEN35:
+            {
+                mtmd_subctx_enc_state * st = params->enc_state;
+                if (!st) {
+                    LOG_ERR("%s: this encoder needs a mtmd_subctx_enc_state\n", __func__);
+                    return false;
+                }
+                const int n_window = hparams.attn_window_size;
+                // one cached mel frame, then two stride-2 convs
+                const int n_new    = (imgs.entries[0].nx() - 1) / 4;
+                GGML_ASSERT(n_new <= st->n_ctx - n_window);
+
+                std::vector<int32_t> pos(n_new);
+                std::vector<int64_t> idx(n_new);
+                std::vector<int32_t> slot_pos = st->slot_pos;
+                for (int i = 0; i < n_new; i++) {
+                    pos[i] = st->n_past + i;
+                    idx[i] = pos[i] % st->n_ctx;
+                    slot_pos[idx[i]] = pos[i];
+                }
+                set_input_i32("inp_pos", pos);
+                ggml_backend_tensor_set(get_inp_tensor("inp_kv_idx"), idx.data(), 0, idx.size() * sizeof(int64_t));
+
                 std::vector<float> mask((size_t) st->n_ctx * n_new, -INFINITY);
                 for (int i = 0; i < n_new; i++) {
                     for (int s = 0; s < st->n_ctx; s++) {
@@ -2977,6 +3048,18 @@ bool mtmd_subcontext::encode(mtmd_subctx_encode_params * params) {
         st->spk_preds.resize(ggml_nelements(preds));
         ggml_backend_tensor_get(chunk, st->spk_chunk.data(), 0, ggml_nbytes(chunk));
         ggml_backend_tensor_get(preds, st->spk_preds.data(), 0, ggml_nbytes(preds));
+    } else if (params->enc_state != nullptr && model.proj_type == PROJECTOR_TYPE_STREAM_VAD_QWEN35) {
+        mtmd_subctx_enc_state * st = params->enc_state;
+        ggml_tensor * tail = ggml_graph_get_tensor(gf, "out_stem_tail");
+        GGML_ASSERT(tail != nullptr);
+        st->stem_tail.resize(ggml_nelements(tail));
+        ggml_backend_tensor_get(tail, st->stem_tail.data(), 0, ggml_nbytes(tail));
+
+        const int n_new = (imgs.entries[0].nx() - 1) / 4;
+        for (int i = 0; i < n_new; i++) {
+            st->slot_pos[(st->n_past + i) % st->n_ctx] = st->n_past + i;
+        }
+        st->n_past += n_new;
     } else if (params->enc_state != nullptr) {
         mtmd_subctx_enc_state * st = params->enc_state;
         ggml_tensor * tail = ggml_graph_get_tensor(gf, "out_stem_tail");

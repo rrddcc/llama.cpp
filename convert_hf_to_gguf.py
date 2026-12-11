@@ -239,6 +239,7 @@ def main() -> None:
 
     if args.outfile is not None:
         fname_out = args.outfile
+        fname_out.parent.mkdir(parents=True, exist_ok=True)
     elif hf_repo_id:
         # if remote, use the model ID as the output file name
         fname_out = Path("./" + hf_repo_id.replace("/", "-") + "-{ftype}.gguf")
