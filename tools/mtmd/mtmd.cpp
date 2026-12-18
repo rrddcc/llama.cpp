@@ -5992,11 +5992,15 @@ bool mtmd_audio_stream_stream_vad_qwen35::init(const mtmd_audio_stream_params & 
         return false;
     }
 
-    int n_step = (int) ((int64_t) params.step_ms * hparams->audio_sample_rate / 1000 / hop);
-    n_step = std::max(n_step, frames_per_tok);
+    // Encode exactly one model chunk per call: audio_chunk_size tokens.
+    // Using the default step_ms (320) produced 32 mel frames → 4 tokens while
+    // chunk_rows is 5, so the first text sample needed two encodes (~640–800 ms).
+    // Align with Transformers/vLLM: one 400 ms audio chunk → one text sample.
+    int n_step = chunk_rows * frames_per_tok;
     n_step = MTMD_ALIGN(n_step, frames_per_tok);
     // encoder frames per call have to fit the KV ring built at warmup
     n_step_mel = std::min(n_step, 4 * n_frames_max);
+    GGML_UNUSED(params);
 
     cache.fill_sin_cos_table(n_fft);
     cache.fill_hann_window(hparams->audio_window_len, true);
