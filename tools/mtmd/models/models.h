@@ -193,10 +193,10 @@ struct mtmd_graph_voxtral_rt : mtmd_graph {
     ggml_cgraph * build() override;
 };
 
-// stream VAD: two stride-2 convs, sliding-window encoder, 2-frame GELU adapter into Qwen
-struct mtmd_graph_stream_vad_qwen35 : mtmd_graph {
+// SenseNova-Live: two stride-2 convs, sliding-window encoder, 2-frame GELU adapter into Qwen
+struct mtmd_graph_SenseNovaLive : mtmd_graph {
     mtmd_subctx_enc_state * state;
-    mtmd_graph_stream_vad_qwen35(mtmd_subcontext * ctx, const mtmd_image_f32 & img, mtmd_subctx_enc_state * state) : mtmd_graph(ctx, img), state(state) {}
+    mtmd_graph_SenseNovaLive(mtmd_subcontext * ctx, const mtmd_image_f32 & img, mtmd_subctx_enc_state * state) : mtmd_graph(ctx, img), state(state) {}
     ggml_cgraph * build() override;
 };
 

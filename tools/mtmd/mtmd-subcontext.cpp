@@ -481,7 +481,7 @@ mtmd_subctx_enc_state * mtmd_subcontext::enc_state_init(int32_t n_frames_max) {
         ggml_backend_buffer_clear(st->buf.get(), 0);
         return st.release();
     }
-    if (model.proj_type == PROJECTOR_TYPE_STREAM_VAD_QWEN35) {
+    if (model.proj_type == PROJECTOR_TYPE_SenseNovaLive) {
         if (hparams.attn_window_size <= 0 || n_frames_max <= 0) {
             LOG_ERR("%s: the encoder does not support streaming input\n", __func__);
             return nullptr;
@@ -929,7 +929,7 @@ bool mtmd_subcontext::encode(mtmd_subctx_encode_params * params) {
                 tail.resize(hparams.n_embd, 0.0f);
                 set_input_f32("inp_stem_tail", tail);
             } break;
-        case PROJECTOR_TYPE_STREAM_VAD_QWEN35:
+        case PROJECTOR_TYPE_SenseNovaLive:
             {
                 mtmd_subctx_enc_state * st = params->enc_state;
                 if (!st) {
@@ -3048,7 +3048,7 @@ bool mtmd_subcontext::encode(mtmd_subctx_encode_params * params) {
         st->spk_preds.resize(ggml_nelements(preds));
         ggml_backend_tensor_get(chunk, st->spk_chunk.data(), 0, ggml_nbytes(chunk));
         ggml_backend_tensor_get(preds, st->spk_preds.data(), 0, ggml_nbytes(preds));
-    } else if (params->enc_state != nullptr && model.proj_type == PROJECTOR_TYPE_STREAM_VAD_QWEN35) {
+    } else if (params->enc_state != nullptr && model.proj_type == PROJECTOR_TYPE_SenseNovaLive) {
         mtmd_subctx_enc_state * st = params->enc_state;
         ggml_tensor * tail = ggml_graph_get_tensor(gf, "out_stem_tail");
         GGML_ASSERT(tail != nullptr);

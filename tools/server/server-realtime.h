@@ -34,7 +34,7 @@ struct server_realtime_deps {
 // a realtime conversation over websocket, for models that answer after the audio (e.g. LFM3-Audio):
 // the audio is prefilled as it arrives, responses follow output_modalities or the model's own switching
 // full duplex models (e.g. Hibiki) answer while they listen: the first audio opens a response that runs until it is cancelled
-// stream VAD models sample a text chunk every N plain audio embeddings and emit output_text.done per chunk
+// SenseNova-Live models sample a text chunk every N plain audio embeddings and emit output_text.done per chunk
 void server_realtime_conversation(const server_realtime_deps & deps, server_http_context::ws_conn & conn);
 
 // one control of a realtime conversation
@@ -93,7 +93,7 @@ private:
     bool duplex         = false;
     bool duplex_pending = false; // the stream may have a row ready
 
-    // stream VAD: plain audio embeddings, one text sample every chunk
+    // SenseNova-Live: plain audio embeddings, one text sample every chunk
     bool chunk = false;
     bool chunk_pending = false;
     bool chunk_first = true;
