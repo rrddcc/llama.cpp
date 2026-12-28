@@ -1488,7 +1488,7 @@ struct mtmd_context {
                 {
                     // audio and text share positions, only usable via mtmd_audio_stream
                 } break;
-            case PROJECTOR_TYPE_STREAM_VAD_QWEN35:
+            case PROJECTOR_TYPE_SenseNovaLive:
                 {
                     // plain audio embeddings, only usable via mtmd_audio_stream
                 } break;
@@ -5477,9 +5477,9 @@ struct mtmd_audio_stream_voxtral_rt : mtmd_audio_stream {
     int32_t step(llama_token last_token) override;
 };
 
-// Stream VAD + Qwen3.5: plain audio embeddings, one row per 80 ms. The server samples text
+// SenseNova-Live + Qwen3.5: plain audio embeddings, one row per 80 ms. The server samples text
 // once audio_chunk_size rows are ready. Rows are not mixed with text-token embeddings.
-struct mtmd_audio_stream_stream_vad_qwen35 : mtmd_audio_stream {
+struct mtmd_audio_stream_SenseNovaLive : mtmd_audio_stream {
     mtmd_subctx_enc_state * enc_state = nullptr;
 
     int n_fft = 0;
@@ -5490,7 +5490,7 @@ struct mtmd_audio_stream_stream_vad_qwen35 : mtmd_audio_stream {
     mtmd_audio_cache cache;
     std::vector<float> mel_ctx; // last mel frame, left context of conv1
 
-    ~mtmd_audio_stream_stream_vad_qwen35() override {
+    ~mtmd_audio_stream_SenseNovaLive() override {
         delete enc_state;
     }
 
@@ -5655,11 +5655,11 @@ bool mtmd_support_audio_stream(const mtmd_context * ctx) {
     const projector_type proj = ctx->ctx_a->model.proj_type;
     return proj == PROJECTOR_TYPE_VOXTRAL_RT || proj == PROJECTOR_TYPE_LFM3A || proj == PROJECTOR_TYPE_GEMMA4A ||
            proj == PROJECTOR_TYPE_HIGGS_AUDIO || proj == PROJECTOR_TYPE_VIBEVOICE_ASR || proj == PROJECTOR_TYPE_MOSHI ||
-           proj == PROJECTOR_TYPE_STREAM_VAD_QWEN35;
+           proj == PROJECTOR_TYPE_SenseNovaLive;
 }
 
 bool mtmd_audio_chunk_text(const mtmd_context * ctx) {
-    return ctx && ctx->ctx_a && ctx->ctx_a->model.proj_type == PROJECTOR_TYPE_STREAM_VAD_QWEN35;
+    return ctx && ctx->ctx_a && ctx->ctx_a->model.proj_type == PROJECTOR_TYPE_SenseNovaLive;
 }
 
 mtmd_audio_stream_params mtmd_audio_stream_params_default(void) {
@@ -5680,7 +5680,7 @@ mtmd_audio_stream * mtmd_audio_stream_init(mtmd_context * ctx, mtmd_audio_stream
     std::unique_ptr<mtmd_audio_stream> s;
     switch (ctx->ctx_a->model.proj_type) {
         case PROJECTOR_TYPE_VOXTRAL_RT: s = std::make_unique<mtmd_audio_stream_voxtral_rt>(); break;
-        case PROJECTOR_TYPE_STREAM_VAD_QWEN35: s = std::make_unique<mtmd_audio_stream_stream_vad_qwen35>(); break;
+        case PROJECTOR_TYPE_SenseNovaLive: s = std::make_unique<mtmd_audio_stream_SenseNovaLive>(); break;
         case PROJECTOR_TYPE_LFM3A:      s = std::make_unique<mtmd_audio_stream_lfm3a>();      break;
         case PROJECTOR_TYPE_GEMMA4A:    s = std::make_unique<mtmd_audio_stream_gemma4a>();    break;
         case PROJECTOR_TYPE_HIGGS_AUDIO:   s = std::make_unique<mtmd_audio_stream_higgs_audio>();   break;
@@ -5975,10 +5975,10 @@ int32_t mtmd_audio_stream_voxtral_rt::step(llama_token last_token) {
 }
 
 //
-// Stream VAD + Qwen3.5
+// SenseNova-Live + Qwen3.5
 //
 
-bool mtmd_audio_stream_stream_vad_qwen35::init(const mtmd_audio_stream_params & params) {
+bool mtmd_audio_stream_SenseNovaLive::init(const mtmd_audio_stream_params & params) {
     const mtmd_hparams * hparams = &sctx->model.hparams;
 
     n_fft        = hparams->audio_n_fft;
@@ -5988,7 +5988,7 @@ bool mtmd_audio_stream_stream_vad_qwen35::init(const mtmd_audio_stream_params & 
     samples_per_tok = frames_per_tok * hop;
     n_frames_max    = (hparams->warmup_audio_size - 1) / 4;
     if (hparams->proj_stack_factor != 2 || chunk_rows <= 0 || frames_per_tok <= 0 || n_frames_max <= 0) {
-        LOG_ERR("%s: invalid stream VAD audio hparams\n", __func__);
+        LOG_ERR("%s: invalid SenseNova-Live audio hparams\n", __func__);
         return false;
     }
 
@@ -6018,13 +6018,13 @@ bool mtmd_audio_stream_stream_vad_qwen35::init(const mtmd_audio_stream_params & 
     return true;
 }
 
-int32_t mtmd_audio_stream_stream_vad_qwen35::flush(bool end) {
+int32_t mtmd_audio_stream_SenseNovaLive::flush(bool end) {
     // a partial chunk is not sampled; the live server only commits full chunks
     ended = end;
     return 0;
 }
 
-static void mtmd_audio_stream_vad_compute_mel(mtmd_audio_stream_stream_vad_qwen35 * s, bool force) {
+static void mtmd_audio_SenseNovaLive_compute_mel(mtmd_audio_stream_SenseNovaLive * s, bool force) {
     const int half = s->n_fft / 2;
     std::vector<float> window(s->n_fft);
     std::vector<float> frame(s->n_mel);
@@ -6053,7 +6053,7 @@ static void mtmd_audio_stream_vad_compute_mel(mtmd_audio_stream_stream_vad_qwen3
     }
 }
 
-static bool mtmd_audio_stream_vad_encode(mtmd_audio_stream_stream_vad_qwen35 * s, bool force) {
+static bool mtmd_audio_SenseNovaLive_encode(mtmd_audio_stream_SenseNovaLive * s, bool force) {
     while (true) {
         const int n_avail = (int) (s->mel.size() / s->n_mel);
         int n = n_avail - n_avail % s->frames_per_tok;
@@ -6103,10 +6103,10 @@ static bool mtmd_audio_stream_vad_encode(mtmd_audio_stream_stream_vad_qwen35 * s
     return true;
 }
 
-int32_t mtmd_audio_stream_stream_vad_qwen35::step(llama_token last_token) {
+int32_t mtmd_audio_stream_SenseNovaLive::step(llama_token last_token) {
     GGML_UNUSED(last_token);
-    mtmd_audio_stream_vad_compute_mel(this, false);
-    if (!mtmd_audio_stream_vad_encode(this, false)) {
+    mtmd_audio_SenseNovaLive_compute_mel(this, false);
+    if (!mtmd_audio_SenseNovaLive_encode(this, false)) {
         return -2;
     }
     if (embd_off >= 1024) {

@@ -976,13 +976,13 @@ struct mtmd_model_loader {
                         // 2 context frames + 8 s of new frames, see mtmd_subcontext::enc_state_init()
                         hparams.warmup_audio_size  = 2 + 2*400;
                     } break;
-                case PROJECTOR_TYPE_STREAM_VAD_QWEN35:
+                case PROJECTOR_TYPE_SenseNovaLive:
                     {
                         get_u32(KEY_A_PROJ_STACK_FACTOR, hparams.proj_stack_factor);
                         get_u32(KEY_A_ATTN_WINDOW_SIZE,  hparams.attn_window_size);
                         get_u32(KEY_A_CHUNK_SIZE,        hparams.audio_chunk_size);
                         if (hparams.proj_stack_factor != 2 || hparams.audio_chunk_size <= 0) {
-                            throw std::runtime_error("stream_vad_qwen35 requires stack_factor 2 and a positive chunk size");
+                            throw std::runtime_error("SenseNovaLive requires stack_factor 2 and a positive chunk size");
                         }
                         hparams.rope_theta = 1000000.0f;
                         hparams.ffn_op = FFN_SILU;
@@ -3846,7 +3846,7 @@ struct mtmd_model_loader {
                     model.mm_1_w = get_tensor(mtmd_format(TN_MM_AUDIO_MLP, 1, "weight"));
                     model.mm_2_w = get_tensor(mtmd_format(TN_MM_AUDIO_MLP, 2, "weight"));
                 } break;
-            case PROJECTOR_TYPE_STREAM_VAD_QWEN35:
+            case PROJECTOR_TYPE_SenseNovaLive:
                 {
                     model.conv1d_1_w = get_tensor(mtmd_format(TN_CONV1D, 1, "weight"));
                     model.conv1d_1_b = get_tensor(mtmd_format(TN_CONV1D, 1, "bias"));
@@ -4977,7 +4977,7 @@ int mtmd_model::n_output_tokens(const mtmd_image_f32 * img) const {
                 // 2 context frames, conv stride 2, then stacked frames
                 n_patches = (img->nx() - 2) / 2 / hparams.proj_stack_factor;
             } break;
-        case PROJECTOR_TYPE_STREAM_VAD_QWEN35:
+        case PROJECTOR_TYPE_SenseNovaLive:
             {
                 // 1 cached mel frame, two stride-2 convs, then stacked frames
                 n_patches = (img->nx() - 1) / 4 / hparams.proj_stack_factor;
@@ -5291,7 +5291,7 @@ int mtmd_model::n_mmproj_embd() const {
         case PROJECTOR_TYPE_VOXTRAL_RT:
         case PROJECTOR_TYPE_MUSIC_FLAMINGO:
             return mm_2_w->ne[1];
-        case PROJECTOR_TYPE_STREAM_VAD_QWEN35:
+        case PROJECTOR_TYPE_SenseNovaLive:
             return mm_2_w->ne[1];
         case PROJECTOR_TYPE_MERALION:
             return mm_3_w->ne[1]; // out_proj output dim

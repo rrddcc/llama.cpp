@@ -867,9 +867,9 @@ std::unique_ptr<mtmd_graph> mtmd_get_graph_builder(mtmd_subcontext * ctx, const 
             {
                 builder = std::make_unique<mtmd_graph_voxtral_rt>(ctx, img, params ? params->enc_state : nullptr);
             } break;
-        case PROJECTOR_TYPE_STREAM_VAD_QWEN35:
+        case PROJECTOR_TYPE_SenseNovaLive:
             {
-                builder = std::make_unique<mtmd_graph_stream_vad_qwen35>(ctx, img, params ? params->enc_state : nullptr);
+                builder = std::make_unique<mtmd_graph_SenseNovaLive>(ctx, img, params ? params->enc_state : nullptr);
             } break;
         case PROJECTOR_TYPE_ULTRAVOX:
         case PROJECTOR_TYPE_VOXTRAL:

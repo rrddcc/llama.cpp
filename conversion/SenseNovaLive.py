@@ -11,14 +11,14 @@ from .qwen import Qwen3_5TextModel
 
 # Registered under both the class name and model_type. config.json may carry either.
 _ARCH_NAMES = (
-    "StreamVADMistralQwen35ForConditionalGeneration",
-    "stream_vad_25hz_mistral_125hz_qwen35",
+    "SenseNovaLiveForConditionalGeneration",
+    "SenseNovaLive",
 )
 
 
 @ModelBase.register(*_ARCH_NAMES)
-class StreamVADQwen35TextModel(Qwen3_5TextModel):
-    """Qwen3.5 backbone of the stream-VAD checkpoint. The audio tower is a separate mmproj."""
+class SenseNovaLiveTextModel(Qwen3_5TextModel):
+    """Qwen3.5 backbone of the SenseNova-Live checkpoint. The audio tower is a separate mmproj."""
 
     model_arch = gguf.MODEL_ARCH.QWEN35
     no_mtp = True
@@ -42,7 +42,7 @@ class StreamVADQwen35TextModel(Qwen3_5TextModel):
 
 
 @ModelBase.register(*_ARCH_NAMES)
-class StreamVADQwen35AudioModel(MmprojModel):
+class SenseNovaLiveAudioModel(MmprojModel):
     """Voxtral Realtime encoder plus the 2-frame GELU adapter that feeds Qwen3.5."""
 
     has_vision_encoder = False
@@ -62,7 +62,7 @@ class StreamVADQwen35AudioModel(MmprojModel):
         if not isinstance(chunk, int) or isinstance(chunk, bool) or chunk <= 0:
             raise ValueError(f"audio_tokens_per_chunk must be a positive int, got {chunk!r}")
 
-        self.gguf_writer.add_clip_projector_type(gguf.VisionProjectorType.STREAM_VAD_QWEN35)
+        self.gguf_writer.add_clip_projector_type(gguf.VisionProjectorType.SenseNovaLive)
         self.gguf_writer.add_audio_num_mel_bins(self.hparams_audio["num_mel_bins"])
         self.gguf_writer.add_audio_head_dim(self.hparams_audio["head_dim"])
         self.gguf_writer.add_audio_attention_layernorm_eps(self.hparams_audio.get("rms_norm_eps", 1e-5))

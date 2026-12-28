@@ -1,10 +1,10 @@
 #include "models.h"
 
-// Stream VAD: Voxtral Realtime encoder (two stride-2 causal convs, 100 Hz mel -> 25 Hz)
+// SenseNova-Live: Voxtral Realtime encoder (two stride-2 causal convs, 100 Hz mel -> 25 Hz)
 // then a stack of 2 frames and a bias-free GELU MLP into the Qwen hidden size (12.5 Hz, 80 ms).
 // The input is one cached mel frame followed by the new frames, so conv1 sees the same left
 // context as a left-padded full spectrogram. conv2's left context is inp_stem_tail.
-ggml_cgraph * mtmd_graph_stream_vad_qwen35::build() {
+ggml_cgraph * mtmd_graph_SenseNovaLive::build() {
     const int n_mel_in  = img.nx();
     const int n_mel_new = n_mel_in - 1;
     const int n_enc     = n_mel_new / 4;

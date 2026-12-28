@@ -268,7 +268,7 @@ struct mtmd_helper_cap {
     bool audio_gen_spk_ref; // accepts a speaker reference audio for voice cloning
 
     // appended so the fields above keep their offsets
-    bool audio_chunk; // stream VAD: plain audio rows, the server samples text every chunk
+    bool audio_chunk; // SenseNova-Live: plain audio rows, the server samples text every chunk
 };
 typedef struct mtmd_helper_cap mtmd_helper_cap;
 
